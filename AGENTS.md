@@ -1,83 +1,114 @@
-# Global development guidelines for the LangChain monorepo
+# CLAUDE.md
 
-This document provides context to understand the LangChain Python project and assist with development.
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+> **Note:** `AGENTS.md` at the repo root is maintained as a byte-for-byte identical copy of this file for other AI tooling. Any edit here must be mirrored there.
 
 ## Project architecture and context
 
 ### Monorepo structure
 
-This is a Python monorepo with multiple independently versioned packages that use `uv`.
+This is a Python monorepo with multiple independently versioned packages that use `uv`. Python `>=3.10,<4.0` is required (tested through 3.14).
 
 ```txt
 langchain/
 ├── libs/
 │   ├── core/             # `langchain-core` primitives and base abstractions
-│   ├── langchain/        # `langchain-classic` (legacy, no new features)
-│   ├── langchain_v1/     # Actively maintained `langchain` package
-│   ├── partners/         # Third-party integrations
-│   │   ├── openai/       # OpenAI models and embeddings
-│   │   ├── anthropic/    # Anthropic (Claude) integration
-│   │   ├── ollama/       # Local model support
-│   │   └── ... (other integrations maintained by the LangChain team)
+│   ├── langchain/        # `langchain-classic` (legacy, no new features; imports as `langchain_classic`)
+│   ├── langchain_v1/     # Actively maintained `langchain` package (imports as `langchain`)
+│   ├── partners/         # Third-party integrations (one package per provider)
 │   ├── text-splitters/   # Document chunking utilities
-│   ├── standard-tests/   # Shared test suite for integrations
-│   ├── model-profiles/   # Model configuration profiles
+│   ├── standard-tests/   # Shared test suite for partner integrations
+│   ├── model-profiles/   # Model configuration profiles + `langchain-profiles` CLI
 ├── .github/              # CI/CD workflows and templates
 ├── .vscode/              # VSCode IDE standard settings and recommended extensions
 └── README.md             # Information about LangChain
 ```
 
-- **Core layer** (`langchain-core`): Base abstractions, interfaces, and protocols. Users should not need to know about this layer directly.
-- **Implementation layer** (`langchain`): Concrete implementations and high-level public utilities
-- **Integration layer** (`partners/`): Third-party service integrations. Note that this monorepo is not exhaustive of all LangChain integrations; some are maintained in separate repos, such as `langchain-ai/langchain-google` and `langchain-ai/langchain-aws`. Usually these repos are cloned at the same level as this monorepo, so if needed, you can refer to their code directly by navigating to `../langchain-google/` from this monorepo.
-- **Testing layer** (`standard-tests/`): Standardized integration tests for partner integrations
+- **Core layer** (`langchain-core`): Base abstractions, interfaces, and protocols (`runnables`, `language_models`, `messages`, `prompts`, `output_parsers`, `embeddings`, `documents`, `callbacks`, etc.). Users should not need to know about this layer directly.
+- **Implementation layer** (`langchain` → `libs/langchain_v1/`): Concrete implementations and high-level public utilities. **Hard-depends on `langgraph>=1.2.4,<1.3.0`** — agents are built on top of LangGraph for durable execution, streaming, HITL, and persistence.
+- **Integration layer** (`partners/`): One package per provider. Current partners in this repo: `anthropic`, `chroma`, `deepseek`, `exa`, `fireworks`, `groq`, `huggingface`, `mistralai`, `nomic`, `ollama`, `openai`, `openrouter`, `perplexity`, `qdrant`, `xai`. Note that this monorepo is not exhaustive of all LangChain integrations; some are maintained in separate repos (e.g. `langchain-ai/langchain-google`, `langchain-ai/langchain-aws`), usually cloned as siblings so you can navigate to `../langchain-google/` from here.
+- **Testing layer** (`standard-tests/`): Standardized integration tests for partner integrations.
+
+### Inside `langchain` (`libs/langchain_v1/langchain/`)
+
+The actively maintained package surfaces a small, focused public API:
+
+- `agents/` — Agent construction: `factory.py` (`create_agent`), `structured_output.py`, `_subagent_transformer.py`, and `middleware/` (the composable middleware stack).
+- `chat_models/` — `init_chat_model()` entry point and provider routing.
+- `tools/`, `embeddings/`, `messages/`, `rate_limiters.py` — supporting public surface.
+
+When asked to change "langchain", assume `libs/langchain_v1/` unless the user explicitly names the legacy package.
 
 ### Development tools & commands
 
 - `uv` – Fast Python package installer and resolver (replaces pip/poetry)
-- `make` – Task runner for common development commands. Feel free to look at the `Makefile` for available commands and usage patterns.
+- `make` – Per-package task runner (each `libs/*` package has its own `Makefile`)
 - `ruff` – Fast Python linter and formatter
 - `mypy` – Static type checking
 - `pytest` – Testing framework
 
-This monorepo uses `uv` for dependency management. Local development uses editable installs: `[tool.uv.sources]`
+This monorepo uses `uv` for dependency management. Local development uses editable installs via `[tool.uv.sources]`. Each package in `libs/` has its own `pyproject.toml` and `uv.lock`.
 
-Each package in `libs/` has its own `pyproject.toml` and `uv.lock`.
+**There is no root-level `Makefile` for test/lint/format.** `libs/Makefile` only contains cross-package `lock` and `check-lock` targets. All other `make` targets live inside each package and operate **only on that package**.
 
-Before running your tests, set up all packages by running:
-
-```bash
-# For all groups
-uv sync --all-groups
-
-# or, to install a specific group only:
-uv sync --group test
-```
+#### Setup
 
 ```bash
-# Run unit tests (no network)
-make test
-
-# Run specific test file
-uv run --group test pytest tests/unit_tests/test_specific.py
+# From inside the package you're working on (e.g. libs/langchain_v1/)
+uv sync --all-groups          # install all dependency groups
+uv sync --group test          # install only the test group
 ```
+
+#### Per-package commands (run from inside `libs/<package>/`)
 
 ```bash
-# Lint code
-make lint
-
-# Format code
-make format
-
-# Type checking
-uv run --group lint mypy .
+make test                     # unit tests (langchain_v1 also starts/stops Postgres+Redis via docker compose)
+make test_fast                # skip docker services, in-memory only (langchain_v1)
+make test TEST_FILE=tests/unit_tests/test_foo.py   # single test path
+make test_watch               # pytest-watcher loop
+make extended_tests           # only @pytest.mark.requires-extended tests
+make integration_tests        # tests/integration_tests (network permitted)
+make coverage                 # unit tests + coverage report
+make lint                     # ruff check + ruff format --diff + mypy
+make format                   # ruff format + ruff check --fix
+make type                     # mypy only
+make check_version            # verify version consistency between pyproject.toml and source
 ```
+
+To run a target on a package from the repo root without `cd`-ing:
+
+```bash
+make -C libs/langchain_v1 format
+make -C libs/core lint
+make -C libs/partners/openai test
+```
+
+Direct `pytest` invocation works too, but the `make` targets add important flags (`--disable-socket --allow-unix-socket`, snapshot updates, env stripping for tracing vars) that plain `pytest` will not — prefer `make`.
+
+#### Network isolation in unit tests
+
+Unit-test `make` targets pass `--disable-socket --allow-unix-socket` and unset `LANGCHAIN_TRACING_V2` / `LANGSMITH_*` / `LANGCHAIN_API_KEY`. Any unit test that attempts a real network call will fail. Mock external dependencies or move the test to `tests/integration_tests/`.
+
+#### Cross-package lockfiles
+
+```bash
+# From libs/
+make lock          # regenerate uv.lock for core/text-splitters/langchain/langchain_v1/model-profiles
+make check-lock    # verify all lockfiles are up-to-date (CI checks this)
+```
+
+#### Pre-commit hooks
+
+`.pre-commit-config.yaml` runs format + lint scoped to whichever package(s) you touched, plus `check_version` for `core`, `langchain_v1`, and `anthropic`. It also blocks direct commits to `master` (`no-commit-to-branch`). Install once with `pre-commit install`; hooks then run on every commit.
 
 #### Key config files
 
-- pyproject.toml: Main workspace configuration with dependency groups
-- uv.lock: Locked dependencies for reproducible builds
-- Makefile: Development tasks
+- `pyproject.toml` (per package): dependencies, optional extras, dependency groups
+- `uv.lock` (per package): locked dependencies for reproducible builds
+- `Makefile` (per package): test/lint/format/test targets
+- `.pre-commit-config.yaml` (repo root): cross-package format/lint on commit
+- `.mcp.json` (repo root): configures `docs-langchain` and `reference-langchain` MCP servers
 
 #### PR and commit titles
 
@@ -300,9 +331,19 @@ When adding a new partner package, update these files:
 
 ## GitHub Actions & Workflows
 
-This repository require actions to be pinned to a full-length commit SHA. Attempting to use a tag will fail. Use the `gh` cli to query. Verify tags are not annotated tag objects (which would need dereferencing).
+This repository requires actions to be pinned to a full-length commit SHA. Attempting to use a tag will fail. Use the `gh` cli to query. Verify tags are not annotated tag objects (which would need dereferencing).
+
+## Documentation & MCP servers
+
+`.mcp.json` configures two HTTP MCP servers, available to MCP-aware tooling:
+
+- `docs-langchain` (`https://docs.langchain.com/mcp`) — conceptual guides, tutorials, how-to.
+- `reference-langchain` (`https://reference.langchain.com/mcp`) — generated API reference for classes/functions/symbols.
+
+When you need an authoritative signature or behavior detail, prefer these over memory or web search. For local doc source, check `../docs/` (sibling repo `langchain-ai/docs`) if cloned.
 
 ## Additional resources
 
-- **Documentation:** https://docs.langchain.com/oss/python/langchain/overview and source at https://github.com/langchain-ai/docs or `../docs/`. Prefer the local install and use file search tools for best results. If needed, use the docs MCP server as defined in `.mcp.json` for programmatic access.
-- **Contributing Guide:** [Contributing Guide](https://docs.langchain.com/oss/python/contributing/overview)
+- **Documentation:** https://docs.langchain.com/oss/python/langchain/overview
+- **API reference:** https://reference.langchain.com/python
+- **Contributing Guide:** https://docs.langchain.com/oss/python/contributing/overview
